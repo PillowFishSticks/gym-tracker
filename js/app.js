@@ -1208,6 +1208,42 @@ function sDayView() {
     </div>`;
 }
 
+// Deleted workouts that can be put back: ones deleted since restore existed (kept whole in
+// p.deletedWorkouts), plus older deletes rebuilt from the last time this program logged them.
+function deletedWorkouts(p) {
+  const out = {};
+  for (const w of Object.values(p.deletedWorkouts || {})) if (!p.workouts[w.id]) out[w.id] = w;
+  const byW = {};
+  for (const s of S.sessions) {
+    if (s.programId !== p.id || !s.workoutId || p.workouts[s.workoutId] || out[s.workoutId]) continue;
+    (byW[s.workoutId] = byW[s.workoutId] || []).push(s);
+  }
+  for (const [id, list] of Object.entries(byW)) {
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    const last = list.at(-1);
+    const items = last.entries.filter((e) => e.cfg).map((e) => ({ exId: e.exId, sets: e.cfg.sets, min: e.cfg.min, max: e.cfg.max }));
+    if (!items.length) continue;
+    // The day it was done on most often is the day it was planned on.
+    const count = {};
+    for (const s of list) { const k = DAYS[(L.parseDate(s.date).getDay() + 6) % 7]; count[k] = (count[k] || 0) + 1; }
+    const day = Object.keys(count).sort((a, b) => count[b] - count[a])[0];
+    out[id] = { id, name: last.workoutName, items, days: day ? [day] : [], rebuilt: true };
+  }
+  return Object.values(out);
+}
+
+function restoreWorkout(p, id) {
+  const w = deletedWorkouts(p).find((x) => x.id === id);
+  if (!w) return null;
+  const { days = [], deletedAt, rebuilt, ...keep } = w;
+  p.workouts[id] = keep;
+  if (p.deletedWorkouts) delete p.deletedWorkouts[id];
+  const put = days.filter((k) => !p.days[k]?.workout);
+  for (const k of put) p.days[k] = { ...(p.days[k] || {}), workout: id };
+  planToWeek(p, put);
+  return { w: keep, put, busy: days.filter((k) => !put.includes(k)) };
+}
+
 function vWeek() {
   const p = cur();
   if (!p) {
@@ -1229,6 +1265,13 @@ function vWeek() {
         <span class="dayname">${k.toUpperCase()}</span>${tags ? `<span class="tags">${tags}</span><span class="small muted" style="margin-left:auto">View</span>` : '<span class="small grow">Rest · tap to add</span>'}
         <span class="handle" data-handle aria-label="Drag onto another day to swap">${I.grip}</span></button>`;
     }).join('')}</div>
+    ${(() => {
+      const del = deletedWorkouts(p);
+      return del.length ? `<div class="stack"><div class="eyebrow">Deleted workouts</div>${del.map((w) => `
+        <button class="row dashed" data-act="restoreWorkout" data-id="${w.id}">
+          <span><span class="name">${esc(w.name)}</span><span class="meta" style="display:block">${w.items.length} exercise${w.items.length === 1 ? '' : 's'}${w.days?.length ? ' · was on ' + w.days.map((k) => DAY_LONG[k]).join(', ') : ''}</span></span>
+          <span class="small lift" style="margin-left:auto">Restore</span></button>`).join('')}</div>` : '';
+    })()}
     ${foot}`;
 }
 
@@ -2405,10 +2448,22 @@ const A = {
     if (day) { const sh = ui.editFromSheet || sDay; ui.reopen = () => { ui.dayEdit = day; openSheet(sh); }; }
     go('week');
   },
+  restoreWorkout(d) {
+    const p = cur();
+    const r = restoreWorkout(p, d.id);
+    if (!r) return;
+    save();
+    render();
+    toast(r.put.length ? `${r.w.name} is back on ${r.put.map((k) => DAY_LONG[k]).join(', ')}`
+      : r.busy.length ? `${r.w.name} restored · ${DAY_LONG[r.busy[0]]} is taken, tap a day to add it`
+      : `${r.w.name} restored · tap a day to add it`);
+  },
   delWorkout(d) {
     const p = cur();
     const w = p.workouts[d.id];
-    if (!confirm(`Delete ${w.name}? Everything you've logged is kept.`)) return;
+    if (!confirm(`Delete ${w.name}? Everything you've logged is kept, and you can restore it from the Program tab.`)) return;
+    const onDays = DAYS.filter((k) => p.days[k]?.workout === d.id);
+    (p.deletedWorkouts = p.deletedWorkouts || {})[d.id] = { ...w, items: w.items.map((x) => ({ ...x })), days: onDays, deletedAt: today() };
     delete p.workouts[d.id];
     for (const k of DAYS) if (p.days[k]?.workout === d.id) p.days[k].workout = null;
     const wk = weekDays(p);
