@@ -170,7 +170,20 @@ function arrow(dir) {
 const cur = () => S.programs.find((p) => p.id === S.currentId && !p.archived) || null;
 const prog = (id) => S.programs.find((p) => p.id === id);
 const exName = (id) => S.exercises[id]?.name || 'Exercise';
-const exStep = (id) => S.exercises[id]?.step ?? 2.5;
+// Reps-only exercises (e.g. abs) have no weight jump: reps just keep climbing.
+const REPS_TOP = 100;
+const repsOnly = (id) => !!S.exercises[id]?.repsOnly;
+const exStep = (id) => (repsOnly(id) ? 0 : S.exercises[id]?.step ?? 2.5);
+const rangeText = (it) => (repsOnly(it.exId) ? `${it.min}+` : `${it.min}–${it.max}`);
+function setRepsOnly(ex, on, max) {
+  if (!!ex.repsOnly === on) return;
+  if (on) ex.repsOnly = true;
+  else delete ex.repsOnly;
+  // The switch belongs to the exercise, so every workout in the plan that uses it follows.
+  for (const w of Object.values(cur()?.workouts || {})) for (const i of w.items) if (i.exId === ex.id) i.max = on ? REPS_TOP : Math.max(i.min, max);
+}
+// Programs with weeks: 0 have no end.
+const lengthText = (p) => (p.weeks ? `${p.weeks} weeks` : 'No end');
 
 // Next target for an exercise in a workout: weight plus a rep target per set.
 // Targets and history are tracked per workout: hack squats in Tuesday's workout and in
@@ -246,6 +259,7 @@ function setsText(sets) {
 function weekLabel(p) {
   const w = L.weekOf(p.startDate, today());
   if (w < 1) return `Starts ${L.fmtDate(p.startDate)}`;
+  if (!p.weeks) return `Week ${w}`;
   if (w > p.weeks) return 'Finished';
   return `Week ${w} of ${p.weeks}`;
 }
@@ -384,7 +398,7 @@ function vToday() {
   const key = ui.day || todayKey();
   const d = planDays(p)[key];
   const w = d.workout ? p.workouts[d.workout] : null;
-  const finished = L.weekOf(p.startDate, today()) > p.weeks;
+  const finished = p.weeks > 0 && L.weekOf(p.startDate, today()) > p.weeks;
   const notToday = ui.day && ui.day !== todayKey();
 
   let h = `${notToday ? (ui.dayFrom === 'week' ? `<button class="backtoday" data-act="backWeek">${I.back} This week</button>` : `<button class="backtoday" data-act="cancelDay">${I.close} Cancel</button>`) : ''}
@@ -474,7 +488,7 @@ function exList(w) {
   return `<div class="stack">${w.items
     .map((it, i) => {
       const t = targetFor(it.exId, it, w.id);
-      return `<div class="row exrow ${ssClass(w.items, i)}"><div><div class="name">${esc(exName(it.exId))}</div><div class="meta">${it.group ? '<span class="lift">Superset</span> · ' : ''}${it.sets} sets · ${it.min}–${it.max} reps</div></div>
+      return `<div class="row exrow ${ssClass(w.items, i)}"><div><div class="name">${esc(exName(it.exId))}</div><div class="meta">${it.group ? '<span class="lift">Superset</span> · ' : ''}${it.sets} sets · ${rangeText(it)} reps</div></div>
         <div class="big">${L.repsText(t.sets)} × ${fmtW(t.weight)}${kgUnit(t.weight)}</div></div>`;
     })
     .join('')}</div>`;
@@ -575,7 +589,7 @@ function vTrain() {
     <div class="stack4">
       ${it.group ? `<div><span class="tag lift">Superset${(() => { const n = nextInSuperset(a, it); return n ? ` · next: ${esc(exName(n.exId))}` : ' · last one'; })()}</span></div>` : ''}
       <h1>${esc(exName(it.exId))}</h1>
-      <div class="sub">Range ${it.min}–${it.max} reps · ${prev ? `last time ${esc(setsText(prev.sets))}` : 'first time'}</div>
+      <div class="sub">Range ${rangeText(it)} reps · ${prev ? `last time ${esc(setsText(prev.sets))}` : 'first time'}</div>
       ${todayNote(it) ? `<div class="small">${esc(todayNote(it))}</div>` : ''}
       <button class="linkbtn" data-act="exOpts" data-k="${it.k}" style="align-self:flex-start;padding:4px 0">Sets, swap, skip or superset</button>
       ${(() => { const p = justDone(a, it); return p ? `<button class="linkbtn" data-act="moreSet" data-k="${p.k}" style="align-self:flex-start;padding:0;color:var(--muted);font-weight:500">+ One more set of ${esc(exName(p.exId))}</button>` : ''; })()}
@@ -758,6 +772,7 @@ function exFields(d = {}) {
       </div>
       <label class="hrow small" style="justify-content:space-between">When you hit the top of the range, add
         <span class="hrow" style="gap:8px"><input class="input num" name="step" type="text" inputmode="decimal" value="2.5" style="width:84px;height:46px" aria-label="Weight jump in kg">kg</span></label>
+      <label class="toggle" style="border:0;min-height:44px"><span>Reps only, never add weight</span><input type="checkbox" name="repsonly"${d.exId && repsOnly(d.exId) ? ' checked' : ''}></label>
       <div class="small" id="exhint"></div>`;
 }
 
@@ -767,8 +782,9 @@ function exFromForm(f, wid) {
   if (!name) return null;
   const sets = int(f.sets.value, 1, 20, 3);
   const min = int(f.min.value, 1, 100, 10);
-  const max = Math.max(min, int(f.max.value, 1, 100, min));
-  const kg = f.kg.value.trim() === '' ? null : num(f.kg.value);
+  const only = f.repsonly.checked;
+  const max = only ? REPS_TOP : Math.max(min, int(f.max.value, 1, 100, min));
+  const kg = only ? 0 : f.kg.value.trim() === '' ? null : num(f.kg.value);
   const step = num(f.step.value) || 2.5;
   let ex = findExByName(name);
   const known = !!ex;
@@ -778,6 +794,7 @@ function exFromForm(f, wid) {
   } else {
     ex.step = step;
   }
+  setRepsOnly(ex, only, max);
   const t = getT(ex.id, wid);
   if (!t) setT(ex.id, wid, { weight: kg || 0, reps: min, sets: [min], miss: 0 });
   else if (kg != null && kg !== t.weight) setT(ex.id, wid, { weight: kg, reps: min, sets: [min], miss: 0 });
@@ -1323,7 +1340,7 @@ function vWorkout(params) {
           return `<button class="row ${ssClass(w.items, i)}" data-idx="${i}" data-act="itemSheet" data-wid="${w.id}" data-i="${i}">
             ${w.items.length > 1 ? `<span class="handle" data-handle aria-label="Drag to reorder">${I.grip}</span>` : ''}
             <span class="grow"><span class="name">${esc(exName(it.exId))}</span>${it.group ? '<span class="sslabel">Superset</span>' : ''}</span>
-            <span class="small" style="white-space:nowrap">${it.sets} × ${it.min}–${it.max} · ${fmtW(t.weight)}${t.weight ? ' kg' : ''}</span></button>`;
+            <span class="small" style="white-space:nowrap">${it.sets} × ${rangeText(it)} · ${fmtW(t.weight)}${t.weight ? ' kg' : ''}</span></button>`;
         }).join('')
       : '<div class="empty">No exercises yet. Add the first one below.</div>'}</div>
     <form class="addform" data-submit="addEx" data-id="${w.id}" autocomplete="off">
@@ -1348,13 +1365,14 @@ function sItem() {
       <div class="grid3">
         <label class="field">Sets<input class="input num" name="sets" type="number" inputmode="numeric" min="1" max="20" value="${it.sets}" required></label>
         <label class="field">Min reps<input class="input num" name="min" type="number" inputmode="numeric" min="1" max="100" value="${it.min}" required></label>
-        <label class="field">Max reps<input class="input num" name="max" type="number" inputmode="numeric" min="1" max="100" value="${it.max}" required></label>
+        <label class="field">Max reps<input class="input num" name="max" type="number" inputmode="numeric" min="1" max="100" value="${repsOnly(it.exId) ? it.min + 4 : it.max}" required></label>
       </div>
       <div class="grid3">
         <label class="field">Next kg<input class="input num" name="kg" type="text" inputmode="decimal" value="${t.weight}"></label>
         <label class="field">Next reps<input class="input num" name="reps" type="number" inputmode="numeric" min="1" max="100" value="${t.reps}"></label>
         <label class="field">Weekly jump (kg)<input class="input num" name="step" type="text" inputmode="decimal" value="${ex.step}"></label>
       </div>
+      <label class="toggle" style="border:0;min-height:44px"><span>Reps only, never add weight</span><input type="checkbox" name="repsonly"${ex.repsOnly ? ' checked' : ''}></label>
       <button class="btn btn-primary" type="submit" style="height:58px;font-size:24px">Save</button>
     </form>
     <div class="grid2">
@@ -1762,12 +1780,12 @@ function vPrograms() {
   let h = `<div class="hrow">${backBtn('week')}<h1 style="font-size:40px">Programs</h1></div>`;
   if (p) {
     const wk = L.weekOf(p.startDate, today());
-    const pct = L.clamp(Math.round((100 * wk) / p.weeks), 0, 100);
+    const pct = p.weeks ? L.clamp(Math.round((100 * wk) / p.weeks), 0, 100) : 0;
     h += `<div class="card">
       <div class="eyebrow lift">Current</div>
       <div class="spread"><span style="font-size:20px;font-weight:600">${esc(p.name)}</span><span class="cond" style="font-size:22px">${esc(weekLabel(p))}</span></div>
-      <div class="progress"><span style="width:${pct}%"></span></div>
-      <div class="small">Started ${esc(L.fmtDate(p.startDate))} · ends ${esc(L.fmtDate(L.endOfProgram(p.startDate, p.weeks)))}. When it's done you'll be asked to start the next one, and this one moves to the Archive.</div>
+      ${p.weeks ? `<div class="progress"><span style="width:${pct}%"></span></div>` : ''}
+      <div class="small">${p.startDate > today() ? 'Starts' : 'Started'} ${esc(L.fmtDate(p.startDate))}${p.weeks ? ` · ends ${esc(L.fmtDate(L.endOfProgram(p.startDate, p.weeks)))}. When it's done you'll be asked to start the next one, and this one moves to the Archive.` : '. It runs until you end it.'}</div>
       ${wk !== 1 ? `<button class="btn btn-ghost btn-small" data-act="progWeek1">Make this week week 1</button>` : ''}
       <label class="field">Week 1 started on<input class="input" type="date" data-change="progStart" value="${p.startDate}" max="${today()}"></label>
       <div class="small" style="margin-top:-6px">Changing this only renumbers the weeks. Everything you've logged stays.</div>
@@ -1785,7 +1803,7 @@ function vPrograms() {
 const programLine = (p) => `
   <button class="line-item" data-act="go" data-to="program" data-id="${p.id}">
     <span class="stack4" style="gap:2px"><span style="font-size:17px;font-weight:500">${esc(p.name)}${p.id === S.currentId && !p.archived ? ' <span class="tag lift" style="font-size:12px;padding:2px 8px">Current</span>' : ''}</span>
-    <span class="small">${p.weeks} weeks · ${esc(L.fmtMonthYear(p.startDate))} – ${p.endDate ? esc(L.fmtMonthYear(p.endDate)) : 'now'}</span></span>
+    <span class="small">${lengthText(p)} · ${esc(L.fmtMonthYear(p.startDate))} – ${p.endDate ? esc(L.fmtMonthYear(p.endDate)) : 'now'}</span></span>
     <span class="muted">${I.chevron}</span>
   </button>`;
 
@@ -1815,6 +1833,7 @@ function vNewProgram(params) {
     <label class="field">Name<input class="input" data-input="npf" data-f="name" value="${esc(np.name)}"></label>
     <div class="stack"><div class="eyebrow">Length (weeks)</div>
       <div class="chips">${[6, 8, 10, 12].map(chip).join('')}<button data-act="npOther" aria-pressed="${np.other}" style="font-family:Barlow,sans-serif;font-size:15px;font-weight:600">Other</button></div>
+      <div class="chips" style="grid-template-columns:1fr"><button data-act="npWeeks" data-v="0" aria-pressed="${!np.other && np.weeks === 0}" style="font-family:Barlow,sans-serif;font-size:15px;font-weight:600">No end, runs until I stop it</button></div>
       ${np.other ? `<input class="input num" type="number" inputmode="numeric" min="1" max="104" data-input="npf" data-f="weeks" value="${np.weeks}" aria-label="Number of weeks">` : ''}
     </div>
     <label class="field">Start date<input class="input" type="date" data-input="npf" data-f="start" value="${np.start}"></label>
@@ -1836,7 +1855,7 @@ function vNewProgram(params) {
 
 function createProgram() {
   const np = ui.np;
-  const weeks = int(np.weeks, 1, 104, 12);
+  const weeks = np.weeks === 0 ? 0 : int(np.weeks, 1, 104, 12);
   if (!np.start) return toast('Pick a start date');
   const src = np.mode === 'copy' ? prog(np.from) : null;
   const days = {}, workouts = {}, idMap = {};
@@ -1972,7 +1991,7 @@ function vProgramDetail(params) {
   return `
     <div class="hrow">${backBtn()}</div>
     <div class="stack4"><h1>${esc(p.name)}</h1>
-      <div class="sub">${p.weeks} weeks · ${esc(L.fmtDate(p.startDate, { year: 'numeric' }))} – ${p.endDate ? esc(L.fmtDate(p.endDate, { year: 'numeric' })) : 'now'}</div></div>
+      <div class="sub">${lengthText(p)} · ${esc(L.fmtDate(p.startDate, { year: 'numeric' }))} – ${p.endDate ? esc(L.fmtDate(p.endDate, { year: 'numeric' })) : 'now'}</div></div>
     <div class="grid3">${stat(sessions.length, 'workouts')}${stat(sets, 'sets')}${stat(runs.length, 'runs')}</div>
     <div class="stack4"><div class="eyebrow">Week</div>${DAYS.map((k) => {
       const d = p.days[k] || {};
@@ -2585,6 +2604,7 @@ const A = {
   },
   npOther() {
     ui.np.other = true;
+    ui.np.weeks = ui.np.weeks || 12;
     render();
   },
   npMode(d) {
@@ -2760,8 +2780,9 @@ const INP = {
       if (cfg) {
         f.sets.value = cfg.sets;
         f.min.value = cfg.min;
-        f.max.value = cfg.max;
+        f.max.value = ex.repsOnly ? cfg.min + 4 : cfg.max;
       }
+      f.repsonly.checked = !!ex.repsOnly;
       hint.className = 'small lift';
       hint.textContent = t ? `Done before · picks up at ${tReps(t)} × ${fmtW(t.weight)}${t.weight ? ' kg' : ''}` : 'Done before';
     } else {
@@ -2943,8 +2964,11 @@ const SUB = {
     it.sets = int(f.sets.value, 1, 20, it.sets);
     it.min = int(f.min.value, 1, 100, it.min);
     it.max = Math.max(it.min, int(f.max.value, 1, 100, it.max));
+    const only = f.repsonly.checked;
+    setRepsOnly(ex, only, it.max);
+    if (only) it.max = REPS_TOP;
     const old = getT(it.exId, ui.item.wid) || {};
-    const weight = num(f.kg.value) ?? old.weight ?? 0;
+    const weight = only ? 0 : num(f.kg.value) ?? old.weight ?? 0;
     const reps = int(f.reps.value, 1, 100, it.min);
     const oldFirst = (old.sets && old.sets[0]) || old.reps;
     if (reps !== oldFirst) setT(it.exId, ui.item.wid, { weight, reps, sets: [reps], miss: 0 });

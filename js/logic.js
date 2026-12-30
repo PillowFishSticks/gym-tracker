@@ -88,7 +88,12 @@ const TOL = 0.005; // within 0.5% of the target's strength counts as the same
 // the target; extra sets added on the day are bonus work and never lower it.
 // cfg: { sets, min, max }  t: target { weight, sets }  done: [{ reps, weight }] in set order
 // Returns the next target plus a short reason and direction for the summary.
+// step 0 = reps only: weight is never used or added.
 export function nextTarget(cfg, step, t, done, missStreak = 0) {
+  if (!step) {
+    t = { ...t, weight: 0 };
+    done = done.map((s) => ({ ...s, weight: 0 }));
+  }
   const tr = setTargets(t, cfg);
   const fill = (r) => Array(cfg.sets).fill(r);
   const out = (weight, sets, miss, dir, why) => ({ weight: Math.max(0, round(weight)), sets, reps: sets[0], miss, dir, why });
@@ -103,7 +108,7 @@ export function nextTarget(cfg, step, t, done, missStreak = 0) {
   // Bodyweight: reps only.
   if (!t.weight && work.every((s) => !s.weight)) {
     const reps = work.map((s) => s.reps);
-    if (reps[0] >= cfg.max && reps.every((r) => r >= cfg.max - 1)) return out(step, fill(cfg.min), 0, 'up', `Top of range, add ${step} kg`);
+    if (step && reps[0] >= cfg.max && reps.every((r) => r >= cfg.max - 1)) return out(step, fill(cfg.min), 0, 'up', `Top of range, add ${step} kg`);
     if (met) {
       const arr = bumpLowest(reps.map((r) => Math.min(r, cfg.max)), cfg.max);
       const gain = sum(arr) - sum(tr);
