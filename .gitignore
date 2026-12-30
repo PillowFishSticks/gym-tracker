@@ -1,2 +1,5 @@
 sync/Config.js
 sync/.clasp.json
+
+dist/
+.wrangler/

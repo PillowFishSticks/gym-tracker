@@ -4,7 +4,7 @@ A simple hypertrophy and running tracker for your phone. Tap **Start**, do the s
 
 ## 📲 Install it
 
-**Open this link on your phone: https://pillowfishsticks.github.io/gym-tracker/**
+**Open this link on your phone: https://sort-it-out.percytech.workers.dev/**
 
 - **Android (Chrome):** open the link → tap **⋮** → **Install app** (or "Add to Home screen"). It installs like a normal app and works offline.
 - **iPhone (Safari):** open the link → tap **Share** → **Add to Home Screen**. Always open it from that icon so your data is kept.
